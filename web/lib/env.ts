@@ -24,7 +24,7 @@ export function missingSettings(): string {
   const missing: string[] = [];
   if (!SUPABASE_URL) missing.push("NEXT_PUBLIC_SUPABASE_URL");
   else if (!/^https?:\/\/[^\s/]+$/.test(SUPABASE_URL))
-    missing.push(`NEXT_PUBLIC_SUPABASE_URL (not a web address (it should look like https://abcd.supabase.co))`);
+    missing.push(`NEXT_PUBLIC_SUPABASE_URL (not a web address; it should look like https://abcd.supabase.co)`);
   if (!SUPABASE_KEY) missing.push("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (or NEXT_PUBLIC_SUPABASE_ANON_KEY)");
   return missing.join(", ");
 }
