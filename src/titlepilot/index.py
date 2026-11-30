@@ -99,8 +99,12 @@ def document_row(tract_id, key, path, rel, digest, reading, record, run_uuid_, k
     }
 
 
-def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, log=print) -> dict:
-    """sb: a supa.Supabase client. db: the runs.sqlite DB (optional: without it only files are indexed)."""
+def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, log=print,
+                already_uploaded=(), page_text=False) -> dict:
+    """sb: a supa.Supabase client. db: the runs.sqlite DB (optional: without it only files are indexed).
+    already_uploaded: Storage keys the website already put there (not sent again).
+    page_text: also store the text of each PDF page in the pages table (needs supabase/portal.sql)."""
+    from .pages import page_texts
     from .supa import object_key
     folder = Path(folder)
     intake = load_package(folder)
@@ -130,18 +134,27 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
                             "program_version": __version__, "model": row.get("model"), "flag_count": len(run["flags"])}],
                   "run_id")
 
-    existing = {d["storage_path"]: d["sha256"] for d in sb.select("documents", tract_id=tract, select="storage_path,sha256")}
-    rows, parties_for, uploaded, skipped = [], {}, 0, 0
+    cols = "storage_path,sha256" + (",text_indexed_sha" if page_text else "")
+    found = sb.select("documents", tract_id=tract, select=cols)
+    existing = {d["storage_path"]: d["sha256"] for d in found}
+    texted = {d["storage_path"]: d.get("text_indexed_sha") for d in found}
+    already_uploaded = set(already_uploaded)
+    rows, parties_for, uploaded, skipped, texts = [], {}, 0, 0, {}
     files = package_files(folder)
     for n, path in enumerate(files, 1):
         rel = rel_name(folder, path)
         key = object_key("tracts", tract, "originals", path.relative_to(folder).as_posix())
         digest = sha256(path)
-        if existing.get(key) == digest:
+        if existing.get(key) == digest or key in already_uploaded:
             skipped += 1
         else:
             sb.upload(key, path.read_bytes(), CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"))
             uploaded += 1
+        if page_text and texted.get(key) != digest and path.suffix.lower() == ".pdf":
+            try:
+                texts[key] = page_texts(path)
+            except Exception as e:       # a damaged PDF shouldn't stop the indexing
+                log(f"  {rel}: page text could not be read: {e}")
         reading = readings.get(rel) or readings.get(path.name)
         record = (run or {}).get("records", {}).get(rel) or (run or {}).get("records", {}).get(path.name)
         if run and (rel in run["runsheets"] or path.name in run["runsheets"]) or is_runsheet(path):
@@ -153,6 +166,10 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
         else:
             default = "not read yet" if not run else "not read (not a document the run used)"
         rows.append(document_row(tract, key, path, rel, digest, reading, record, rid, default))
+        if key in texts:
+            rows[-1]["text_indexed_sha"] = digest
+        elif page_text:
+            rows[-1]["text_indexed_sha"] = texted.get(key)
         parties_for[key] = _parties(record, "grantor") + _parties(record, "grantee")
         if n % 25 == 0:
             log(f"  {n}/{len(files)} files")
@@ -172,13 +189,22 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
                     sb.upload(key, p.read_bytes(), CONTENT_TYPES[".xlsx"])
                     uploaded += 1
                 report_paths[kind] = key
-                rows.append(document_row(tract, key, p, name, digest, None, None, None, kind) | {"run_id": rid})
+                rows.append(document_row(tract, key, p, name, digest, None, None, None, kind) | {"run_id": rid}
+                            | ({"text_indexed_sha": None} if page_text else {}))
                 parties_for[key] = []
 
     saved = sb.upsert("documents", rows, "storage_path")
     ids = {d["storage_path"]: d["id"] for d in saved}
     sb.delete("parties", "document_id", ids.values())
     sb.insert("parties", [dict(p, document_id=ids[k], tract_id=tract) for k, ps in parties_for.items() if k in ids for p in ps])
+    text_pages = 0
+    if texts:
+        sb.delete("pages", "document_id", [ids[k] for k in texts if k in ids])
+        page_rows = [{"document_id": ids[k], "tract_id": tract, "page_no": n, "text": t}
+                     for k, ts in texts.items() if k in ids for n, t in enumerate(ts, 1) if t.strip()]
+        for start in range(0, len(page_rows), 200):
+            sb.insert("pages", page_rows[start:start + 200])
+        text_pages = len(page_rows)
     if run:
         sb.upsert("runs", [{"run_id": rid, "tract_id": tract, "report_path": report_paths.get("title report"),
                             "review_path": report_paths.get("review workbook")}], "run_id")
@@ -189,4 +215,4 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
     read = sum(1 for r in rows if r.get("fields"))
     return {"tract": tract, "files": len(files), "uploaded": uploaded, "unchanged": skipped, "with_readings": read,
             "parties": sum(len(v) for v in parties_for.values()), "run": run["id"] if run else None,
-            "flags": len(run["flags"]) if run else 0, "reports": list(report_paths)}
+            "flags": len(run["flags"]) if run else 0, "reports": list(report_paths), "text_pages": text_pages}

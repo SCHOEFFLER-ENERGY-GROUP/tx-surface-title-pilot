@@ -38,6 +38,7 @@ The sample tract is invented: a 1978 deed, a deed of trust and its release, an u
    - `<tract>_review.xlsx`: the plainer working view (Summary, Chain, Encumbrances, Flags).
 5. **Score (pilot only).** Put the verified results in an answer key folder and run `titlepilot score path/to/answer_key`. To score a report against SEG's finished surface COT workbook (SOR and SURFACE-COT sheets), run `titlepilot score-seg "<tract>_title_report.xlsx" "SURFACE COT - <tract>.xlsx" --out scoring.md`: it checks owner, interest, acres, property ID, owner address, vesting deed, title dates and the legal description, then matches SEG's chain instrument by instrument (dates compared) and lists what each side has that the other doesn't.
 6. **Index in Supabase (testing).** `titlepilot index path/to/tract` uploads the tract's files and the run's readings, flags and reports to Supabase; `titlepilot search --tract / --owner / --text / --ref` calls them back up. Setup: `docs/SUPABASE_SETUP.md`.
+7. **Upload website.** Title agents sign in, drop a tract folder and submit it; `titlepilot worker` on the PC reads each submitted package and indexes the results as it goes (progress, readings, page text, flags, reports). Website in `web/`, database rules in `supabase/portal.sql`, setup in `docs/WEB_APP.md`.
 
 ## What the title agent delivers
 

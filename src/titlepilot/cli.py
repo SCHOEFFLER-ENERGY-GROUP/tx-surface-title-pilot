@@ -64,17 +64,49 @@ def main(argv=None):
     s.add_argument("--run", type=int, help="index this run number instead of the latest")
     s.add_argument("--out", default="output", help="where the run reports are (default: output)")
     s.add_argument("--files-only", action="store_true", help="upload and index the files without any readings")
+    s.add_argument("--pages", action="store_true", help="also store each PDF page's text for word search "
+                                                       "(needs supabase/portal.sql)")
 
     s = sub.add_parser("search", help="call up indexed tracts and documents from Supabase")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--tract", help="every document on a tract")
     g.add_argument("--owner", help="documents naming this owner or party (fuzzy)")
     g.add_argument("--text", help="any words: types, references, names, legal descriptions, fields")
+    g.add_argument("--words", help="any words in the page text (needs supabase/portal.sql and indexing with --pages)")
     g.add_argument("--ref", help="a recording reference on any tract, e.g. '1279/279' or 'Vol 1279 Pg 279'")
-    s.add_argument("--in-tract", help="with --text: only this tract")
+    s.add_argument("--in-tract", help="with --text or --words: only this tract")
     s.add_argument("--links", action="store_true", help="add a link to open each file (valid one hour)")
 
+    s = sub.add_parser("worker", help="run the tract packages title agents submit on the website (needs Supabase "
+                                      "settings in .env and supabase/portal.sql)")
+    s.add_argument("--once", action="store_true", help="run what is waiting, then stop")
+    s.add_argument("--poll", type=int, default=30, help="seconds between checks for new packages (default: 30)")
+    s.add_argument("--name", help="worker name shown on the website (default: this computer's name)")
+    s.add_argument("--work", default="work/packages", help="where downloaded packages go (default: work/packages)")
+    s.add_argument("--out", default="output")
+    s.add_argument("--mock", action="store_true", help="use <file>.mock.json instead of calling the API")
+    s.add_argument("--model", default=DEFAULT_MODEL)
+    s.add_argument("--force", action="store_true", help="run packages even if the package check finds problems")
+    s.add_argument("--no-notify", action="store_true", help="don't send the mapping email or Teams/Slack message")
+
     a = p.parse_args(argv)
+
+    if a.cmd == "worker":
+        from .supa import Supabase, SupabaseError
+        from .worker import run_worker
+        try:
+            sb = Supabase()
+            sb.check_bucket()
+            n = run_worker(sb, load_config(a.config), DB(a.db), once=a.once, poll=a.poll, name=a.name,
+                           root=a.work, out_dir=a.out, mock=a.mock, model=a.model, force=a.force,
+                           notify_team=not a.no_notify)
+            print(f"{n} package(s) run")
+        except SupabaseError as e:
+            print(f"Supabase: {e}")
+            raise SystemExit(1)
+        except KeyboardInterrupt:
+            print("Worker stopped")
+        return
 
     if a.cmd in ("index", "search"):
         from .supa import Supabase, SupabaseError
@@ -86,7 +118,7 @@ def main(argv=None):
                 rules = load_config(a.config).rules if not a.files_only else []
                 for folder in a.folder:
                     print(f"Indexing {folder} ...")
-                    r = index_tract(folder, sb, db, run_id=a.run, out_dir=a.out, rules=rules)
+                    r = index_tract(folder, sb, db, run_id=a.run, out_dir=a.out, rules=rules, page_text=a.pages)
                     print(f"  {r['tract']}: {r['files']} files ({r['uploaded']} uploaded, {r['unchanged']} unchanged), "
                           f"{r['with_readings']} with readings, {r['parties']} parties"
                           + (f", run {r['run']} with {r['flags']} flags" if r["run"] else ", no run yet")
@@ -186,6 +218,9 @@ def _search(sb, a):
     elif a.owner:
         rows = sb.rpc("search_owner", q=a.owner)
         cols = ["tract_id", "name", "role", "similarity", "filing_date", "instrument_id", "instrument_type"]
+    elif a.words:
+        rows = sb.rpc("search_pages", q=a.words, tract=a.in_tract)
+        cols = ["tract_id", "instrument_id", "file_name", "page_no", "snippet"]
     elif a.ref:
         rows = sb.rpc("find_instrument", ref=a.ref)
         cols = ["tract_id", "instrument_id", "instrument_type", "filing_date"]

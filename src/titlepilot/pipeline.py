@@ -53,8 +53,13 @@ def check_files(instruments):
 
 
 def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL, force=False, log=print,
-              notify_team=True):
+              notify_team=True, progress=None):
+    """progress, if given, is called as progress(event, info) while the tract is read, so the readings can be
+    indexed as they come in: 'reading' (run_id, total), 'document' (run_id, n, total, file_name, reading,
+    record, pages) after each document, 'document_failed' (run_id, n, total, file_name, error), and 'rules'
+    (run_id) once every document is read."""
     folder = Path(folder)
+    progress = progress or (lambda event, info: None)
     intake = load_package(folder)
     source = intake.mode + (f" ({intake.runsheet_path.name})" if intake.runsheet_path else "")
     log(f"  Package: {source}")
@@ -129,6 +134,7 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
     instruments = []
     docs = [d for d in intake.documents if (folder / d.file_name).exists()]
     log(f"  Reading {len(docs)} documents (run {run_id})...")
+    progress("reading", {"run_id": run_id, "total": len(docs)})
     for n, doc in enumerate(docs, 1):
         path = folder / doc.file_name
         started = time.monotonic()
@@ -138,6 +144,8 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
         except Exception as e:  # one bad document should not stop the tract
             db.event(run_id, "extraction_failed", f"{doc.file_name}: {e}")
             log(f"  [{n}/{len(docs)}] {doc.file_name}: FAILED: {e}")
+            progress("document_failed", {"run_id": run_id, "n": n, "total": len(docs), "file_name": doc.file_name,
+                                         "error": str(e)})
             continue
         errors = schema_errors(record, cfg.schema)
         norm = normalize(record, doc)
@@ -154,6 +162,8 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
         what = norm['type'] or 'unknown type' if norm["recorded"] else f"{norm['kind']} (not a recorded instrument)"
         log(f"  [{n}/{len(docs)}] {doc.file_name}: {what}, "
             f"{len(pages)} page(s), {time.monotonic() - started:.0f}s" + (f" ({'; '.join(notes)})" if notes else ""))
+        progress("document", {"run_id": run_id, "n": n, "total": len(docs), "file_name": doc.file_name,
+                              "reading": norm, "record": record, "pages": len(pages)})
 
     instruments, intake.file_checks = check_files(instruments)
     for _, m in intake.file_checks:
@@ -171,6 +181,7 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
         counties = [c for c in (i.get("county") for i in instruments if i.get("recorded")) if c]
         intake.county = Counter(c.title() for c in counties).most_common(1)[0][0] if counties else None
 
+    progress("rules", {"run_id": run_id})
     chain = build_chain(instruments, intake.subject_acres)
     db.add_output(run_id, "chain", chain)
     recorded = [i for i in instruments if i.get("recorded", True)]
