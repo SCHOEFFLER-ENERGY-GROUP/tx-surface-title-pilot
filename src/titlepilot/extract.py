@@ -259,14 +259,17 @@ class Extractor:
             return _mock(doc_path)
         return self._ask(_image_blocks(page_paths), self.schema, self.instructions)
 
-    def transcribe_page(self, page_png) -> str:
-        """Full text of one page image. Low effort: copying text out needs little reasoning."""
+    def transcribe_page(self, page_png, model=None) -> str:
+        """Full text of one page image. Low effort: copying text out needs little reasoning.
+        The API usage of the call is left in self.last_usage."""
+        self.last_usage = {}
         if self.mock:
             return f"Mock transcription of {Path(page_png).name}"
         messages = [{"role": "user", "content": _image_blocks([page_png]) + [
             {"type": "text", "text": "Transcribe this page as instructed."}]}]
-        text, _, stop = self._call(messages, TRANSCRIBE_MAX_TOKENS, system=TRANSCRIBE_PROMPT,
-                                   model=self.transcribe_model, output_config={"effort": "low"})
+        text, self.last_usage, stop = self._call(messages, TRANSCRIBE_MAX_TOKENS, system=TRANSCRIBE_PROMPT,
+                                                 model=model or self.transcribe_model,
+                                                 output_config={"effort": "low"})
         text = text.strip()
         return text + "\n[transcription cut off]" if stop == "max_tokens" else text
 

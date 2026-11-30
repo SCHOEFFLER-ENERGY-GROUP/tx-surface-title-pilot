@@ -81,6 +81,14 @@ def main(argv=None):
     s.add_argument("--in-tract", help="with --text or --words: only this tract")
     s.add_argument("--links", action="store_true", help="add a link to open each file (valid one hour)")
 
+    s = sub.add_parser("compare-transcribe", help="transcribe a sample of a tract's scanned pages with two models, "
+                                                  "side by side, to choose the transcription model")
+    s.add_argument("folder")
+    s.add_argument("--models", default="claude-sonnet-5-5,claude-haiku-5-5", help="comma-separated model ids")
+    s.add_argument("--pages", type=int, default=40, help="how many scanned pages to try (0 = all; default 40)")
+    s.add_argument("--out", default="output")
+    s.add_argument("--mock", action="store_true", help="no API calls (for testing)")
+
     s = sub.add_parser("worker", help="run the tract packages title agents submit on the website (needs Supabase "
                                       "settings in .env and supabase/portal.sql)")
     s.add_argument("--once", action="store_true", help="run what is waiting, then stop")
@@ -97,6 +105,14 @@ def main(argv=None):
                                               "else --model)")
 
     a = p.parse_args(argv)
+
+    if a.cmd == "compare-transcribe":
+        from .compare_transcribe import compare
+        models = [m.strip() for m in a.models.split(",") if m.strip()]
+        print(f"Comparing {', '.join(models)} on {a.folder} ...")
+        out, totals, scanned, tried = compare(a.folder, models, DB(a.db), a.out, a.pages, a.mock)
+        print(f"  {tried} of {scanned} scanned pages tried. Side by side: {out}")
+        return
 
     if a.cmd == "worker":
         from .supa import Supabase, SupabaseError

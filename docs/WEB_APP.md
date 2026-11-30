@@ -113,6 +113,9 @@ transcribing (about 2,000 input tokens for the image and 500-900 output tokens):
 Haiku 5.5 about 0.06 cents. A 436-page tract with no text layer is then about $5 or about $0.30 on top of the
 reading.
 
+To choose, `titlepilot compare-transcribe <tract folder>` tries both models on 40 of the tract's scanned pages
+and writes the texts side by side with the cost of each (`--models`, `--pages`).
+
 `titlepilot run --transcribe` does the same on the PC without the website; `titlepilot index --pages` then
 sends it to Supabase.
 

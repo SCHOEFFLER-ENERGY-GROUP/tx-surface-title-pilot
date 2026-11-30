@@ -168,3 +168,15 @@ def test_transcriptions_are_cached(setup):
     again = document_page_text(pdf, pngs, Counting(), db, "abc")
     assert first == again and Counting.calls == len(pngs)
     assert all(p["source"] == "model:m" for p in first)
+
+
+def test_compare_transcribe(setup):
+    from openpyxl import load_workbook
+    from titlepilot.compare_transcribe import compare
+
+    folder, db, cfg, tmp = setup
+    out, totals, scanned, tried = compare(folder, ["claude-sonnet-5-5", "claude-haiku-5-5"], db, tmp / "out",
+                                          pages=3, mock=True, log=lambda *_: None)
+    assert scanned >= tried > 0 and out.exists()
+    wb = load_workbook(out)
+    assert wb["Summary"]["A2"].value == "claude-sonnet-5-5" and wb["Pages"].max_row == tried + 1
