@@ -46,6 +46,10 @@ def main(argv=None):
         s.add_argument("--model", default=DEFAULT_MODEL)
         s.add_argument("--force", action="store_true", help="process even if the package check finds problems")
         s.add_argument("--no-notify", action="store_true", help="don't send the mapping email or Teams/Slack message")
+        s.add_argument("--transcribe", action="store_true", help="also keep the full text of every page (text layer, "
+                                                                 "else the model transcribes the page), for indexing")
+        s.add_argument("--transcribe-model", help="model for page transcription (default: TITLEPILOT_TRANSCRIBE_MODEL, "
+                                                  "else --model)")
 
     s = sub.add_parser("test-email", help="send a sample mapping email to check the .env email settings")
     s.add_argument("to", nargs="?", help="address to send to (default: TITLEPILOT_MAPPING_EMAIL)")
@@ -64,17 +68,69 @@ def main(argv=None):
     s.add_argument("--run", type=int, help="index this run number instead of the latest")
     s.add_argument("--out", default="output", help="where the run reports are (default: output)")
     s.add_argument("--files-only", action="store_true", help="upload and index the files without any readings")
+    s.add_argument("--pages", action="store_true", help="also store each PDF page's text for word search "
+                                                       "(needs supabase/portal.sql)")
 
     s = sub.add_parser("search", help="call up indexed tracts and documents from Supabase")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--tract", help="every document on a tract")
     g.add_argument("--owner", help="documents naming this owner or party (fuzzy)")
     g.add_argument("--text", help="any words: types, references, names, legal descriptions, fields")
+    g.add_argument("--words", help="any words in the page text (needs supabase/portal.sql and indexing with --pages)")
     g.add_argument("--ref", help="a recording reference on any tract, e.g. '1279/279' or 'Vol 1279 Pg 279'")
-    s.add_argument("--in-tract", help="with --text: only this tract")
+    s.add_argument("--in-tract", help="with --text or --words: only this tract")
     s.add_argument("--links", action="store_true", help="add a link to open each file (valid one hour)")
 
+    s = sub.add_parser("compare-transcribe", help="transcribe a sample of a tract's scanned pages with two models, "
+                                                  "side by side, to choose the transcription model")
+    s.add_argument("folder")
+    s.add_argument("--models", default="claude-sonnet-5-5,claude-haiku-5-5", help="comma-separated model ids")
+    s.add_argument("--pages", type=int, default=40, help="how many scanned pages to try (0 = all; default 40)")
+    s.add_argument("--out", default="output")
+    s.add_argument("--mock", action="store_true", help="no API calls (for testing)")
+
+    s = sub.add_parser("worker", help="run the tract packages title agents submit on the website (needs Supabase "
+                                      "settings in .env and supabase/portal.sql)")
+    s.add_argument("--once", action="store_true", help="run what is waiting, then stop")
+    s.add_argument("--poll", type=int, default=30, help="seconds between checks for new packages (default: 30)")
+    s.add_argument("--name", help="worker name shown on the website (default: this computer's name)")
+    s.add_argument("--work", default="work/packages", help="where downloaded packages go (default: work/packages)")
+    s.add_argument("--out", default="output")
+    s.add_argument("--mock", action="store_true", help="use <file>.mock.json instead of calling the API")
+    s.add_argument("--model", default=DEFAULT_MODEL)
+    s.add_argument("--force", action="store_true", help="run packages even if the package check finds problems")
+    s.add_argument("--no-notify", action="store_true", help="don't send the mapping email or Teams/Slack message")
+    s.add_argument("--no-transcribe", action="store_true", help="don't transcribe pages that have no text layer")
+    s.add_argument("--transcribe-model", help="model for page transcription (default: TITLEPILOT_TRANSCRIBE_MODEL, "
+                                              "else --model)")
+
     a = p.parse_args(argv)
+
+    if a.cmd == "compare-transcribe":
+        from .compare_transcribe import compare
+        models = [m.strip() for m in a.models.split(",") if m.strip()]
+        print(f"Comparing {', '.join(models)} on {a.folder} ...")
+        out, totals, scanned, tried = compare(a.folder, models, DB(a.db), a.out, a.pages, a.mock)
+        print(f"  {tried} of {scanned} scanned pages tried. Side by side: {out}")
+        return
+
+    if a.cmd == "worker":
+        from .supa import Supabase, SupabaseError
+        from .worker import run_worker
+        try:
+            sb = Supabase()
+            sb.check_bucket()
+            n = run_worker(sb, load_config(a.config), DB(a.db), once=a.once, poll=a.poll, name=a.name,
+                           root=a.work, out_dir=a.out, mock=a.mock, model=a.model, force=a.force,
+                           notify_team=not a.no_notify, transcribe=not a.no_transcribe,
+                           transcribe_model=a.transcribe_model)
+            print(f"{n} package(s) run")
+        except SupabaseError as e:
+            print(f"Supabase: {e}")
+            raise SystemExit(1)
+        except KeyboardInterrupt:
+            print("Worker stopped")
+        return
 
     if a.cmd in ("index", "search"):
         from .supa import Supabase, SupabaseError
@@ -86,7 +142,7 @@ def main(argv=None):
                 rules = load_config(a.config).rules if not a.files_only else []
                 for folder in a.folder:
                     print(f"Indexing {folder} ...")
-                    r = index_tract(folder, sb, db, run_id=a.run, out_dir=a.out, rules=rules)
+                    r = index_tract(folder, sb, db, run_id=a.run, out_dir=a.out, rules=rules, page_text=a.pages)
                     print(f"  {r['tract']}: {r['files']} files ({r['uploaded']} uploaded, {r['unchanged']} unchanged), "
                           f"{r['with_readings']} with readings, {r['parties']} parties"
                           + (f", run {r['run']} with {r['flags']} flags" if r["run"] else ", no run yet")
@@ -135,7 +191,8 @@ def main(argv=None):
         for folder in folders:
             print(f"{folder.name}:")
             res = run_tract(folder, cfg, db, a.out, mock=a.mock, model=a.model, force=a.force,
-                            notify_team=not a.no_notify)
+                            notify_team=not a.no_notify, transcribe=a.transcribe,
+                            transcribe_model=a.transcribe_model)
             if res:
                 owner = ", ".join(res["chain"]["current_owner"]) or "NOT FOUND"
                 print(f"  run {res['run_id']}: {res['instruments']} instruments, current owner {owner}, "
@@ -186,6 +243,9 @@ def _search(sb, a):
     elif a.owner:
         rows = sb.rpc("search_owner", q=a.owner)
         cols = ["tract_id", "name", "role", "similarity", "filing_date", "instrument_id", "instrument_type"]
+    elif a.words:
+        rows = sb.rpc("search_pages", q=a.words, tract=a.in_tract)
+        cols = ["tract_id", "instrument_id", "file_name", "page_no", "snippet"]
     elif a.ref:
         rows = sb.rpc("find_instrument", ref=a.ref)
         cols = ["tract_id", "instrument_id", "instrument_type", "filing_date"]

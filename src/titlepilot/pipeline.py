@@ -8,11 +8,13 @@ from pathlib import Path
 from .chain import build_chain
 from .extract import DEFAULT_MODEL, Extractor
 from .export import export_review
+from .index import sha256
 from .report import write_report
 from .names_checklist import find_name_checklist, read_name_checklist
 from .intake import acres_in, check_package, find_tract_list, load_package, load_tract_list
 from .mapping import mapping_items, send_notifications, update_queue
 from .pages import to_pages
+from .pagetext import document_page_text
 from .rules import Ctx, run_rules
 from .validate import norm_date, norm_ref, normalize, schema_errors
 
@@ -53,8 +55,15 @@ def check_files(instruments):
 
 
 def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL, force=False, log=print,
-              notify_team=True):
+              notify_team=True, progress=None, transcribe=False, transcribe_model=None):
+    """progress, if given, is called as progress(event, info) while the tract is read, so the readings can be
+    indexed as they come in: 'reading' (run_id, total), 'document' (run_id, n, total, file_name, reading,
+    record, pages, page_text) after each document, 'document_failed' (run_id, n, total, file_name, error), and 'rules'
+    (run_id) once every document is read."""
     folder = Path(folder)
+    progress = progress or (lambda event, info: None)
+    # transcribe: also write out the full text of every page (text layer, else the model transcribes it), kept
+    # with the run and sent to Supabase by the indexer, so the page text never has to be OCR'd again.
     intake = load_package(folder)
     source = intake.mode + (f" ({intake.runsheet_path.name})" if intake.runsheet_path else "")
     log(f"  Package: {source}")
@@ -69,7 +78,7 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
     run_id = db.start_run(intake, cfg, "mock" if mock else model)
     db.event(run_id, "package_source", source)
     db.event(run_id, "package_checked", json.dumps(problems))
-    extractor = Extractor(cfg.schema, cfg.prompt, model=model, mock=mock)
+    extractor = Extractor(cfg.schema, cfg.prompt, model=model, mock=mock, transcribe_model=transcribe_model)
     work = Path(out_dir) / intake.tract_id / f"run_{run_id}"
 
     runsheet_acres = None
@@ -129,6 +138,7 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
     instruments = []
     docs = [d for d in intake.documents if (folder / d.file_name).exists()]
     log(f"  Reading {len(docs)} documents (run {run_id})...")
+    progress("reading", {"run_id": run_id, "total": len(docs)})
     for n, doc in enumerate(docs, 1):
         path = folder / doc.file_name
         started = time.monotonic()
@@ -138,7 +148,17 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
         except Exception as e:  # one bad document should not stop the tract
             db.event(run_id, "extraction_failed", f"{doc.file_name}: {e}")
             log(f"  [{n}/{len(docs)}] {doc.file_name}: FAILED: {e}")
+            progress("document_failed", {"run_id": run_id, "n": n, "total": len(docs), "file_name": doc.file_name,
+                                         "error": str(e)})
             continue
+        page_text = None
+        if transcribe:
+            try:
+                page_text = document_page_text(path, pages, extractor, db, sha256(path), log=log)
+                db.add_output(run_id, f"page_text:{doc.file_name}", page_text)
+            except Exception as e:       # page text is extra: a failure doesn't lose the reading
+                db.event(run_id, "page_text_failed", f"{doc.file_name}: {e}")
+                log(f"  [{n}/{len(docs)}] {doc.file_name}: page text FAILED: {e}")
         errors = schema_errors(record, cfg.schema)
         norm = normalize(record, doc)
         norm["pages"] = len(pages)
@@ -151,9 +171,14 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
             notes.append("needed a correction round")
         if errors:
             notes.append(f"{len(errors)} schema problems")
+        if page_text is not None:
+            made = sum(1 for p in page_text if p["source"] != "text layer")
+            notes.append(f"page text: {len(page_text) - made} from the PDF, {made} transcribed")
         what = norm['type'] or 'unknown type' if norm["recorded"] else f"{norm['kind']} (not a recorded instrument)"
         log(f"  [{n}/{len(docs)}] {doc.file_name}: {what}, "
             f"{len(pages)} page(s), {time.monotonic() - started:.0f}s" + (f" ({'; '.join(notes)})" if notes else ""))
+        progress("document", {"run_id": run_id, "n": n, "total": len(docs), "file_name": doc.file_name,
+                              "reading": norm, "record": record, "pages": len(pages), "page_text": page_text})
 
     instruments, intake.file_checks = check_files(instruments)
     for _, m in intake.file_checks:
@@ -171,6 +196,7 @@ def run_tract(folder, cfg, db, out_dir="output", mock=False, model=DEFAULT_MODEL
         counties = [c for c in (i.get("county") for i in instruments if i.get("recorded")) if c]
         intake.county = Counter(c.title() for c in counties).most_common(1)[0][0] if counties else None
 
+    progress("rules", {"run_id": run_id})
     chain = build_chain(instruments, intake.subject_acres)
     db.add_output(run_id, "chain", chain)
     recorded = [i for i in instruments if i.get("recorded", True)]

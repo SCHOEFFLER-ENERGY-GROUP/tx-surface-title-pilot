@@ -31,3 +31,22 @@ def to_pages(doc_path, out_dir, dpi=300, max_edge=1600) -> list[Path]:
                 pages.append(_save(frame, out_dir / f"p{i:03d}.png", max_edge))
     # TODO: deskew and border cropping once real scans are available.
     return pages
+
+
+def page_texts(doc_path) -> list[str]:
+    """The text layer of each page of a PDF ('' for a page that is only a scan). Other files give []."""
+    doc_path = Path(doc_path)
+    if doc_path.suffix.lower() != ".pdf":
+        return []
+    out = []
+    pdf = pdfium.PdfDocument(str(doc_path))
+    try:
+        for i in range(len(pdf)):
+            tp = pdf[i].get_textpage()
+            try:
+                out.append(" ".join(tp.get_text_range().split()))
+            finally:
+                tp.close()
+    finally:
+        pdf.close()
+    return out

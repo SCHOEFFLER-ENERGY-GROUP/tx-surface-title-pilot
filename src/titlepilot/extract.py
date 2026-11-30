@@ -24,6 +24,19 @@ MAX_TOKENS = 32000             # one recorded instrument (verbatim clauses and c
 RUNSHEET_MAX_TOKENS = 32000    # one runsheet page can list many instruments
 RUNSHEET_ROWS_PER_CHUNK = 120  # spreadsheet/CSV runsheets are sent in chunks of this many rows
 
+# Page transcription: full text of a page for search and for other tools, so nobody has to OCR it again.
+TRANSCRIBE_MODEL = os.environ.get("TITLEPILOT_TRANSCRIBE_MODEL") or None   # None: the reading model
+TRANSCRIBE_MAX_TOKENS = 8000
+TRANSCRIBE_PROMPT = """Transcribe all of the text on this page of a recorded Texas land document, exactly as written.
+
+- Reading order, keeping line breaks and paragraphs. Do not correct spelling or modernize anything.
+- Include typed and handwritten text, printed form text, stamps, filing and recording marks, marginal notes and
+  notary blocks.
+- Write [illegible] for a word you can't read, [signature] for a signature, [seal] for a seal or stamp image.
+- Tables: one row per line, cells separated by " | ".
+- If the page has no text, write [blank page].
+Reply with the transcription only: no introduction, summary or commentary."""
+
 RUNSHEET_SCHEMA = {
     "type": "object",
     "properties": {
@@ -167,8 +180,10 @@ def _mock(path) -> dict:
 
 
 class Extractor:
-    def __init__(self, schema: dict, prompt: str, model: str = DEFAULT_MODEL, mock: bool = False):
+    def __init__(self, schema: dict, prompt: str, model: str = DEFAULT_MODEL, mock: bool = False,
+                 transcribe_model: str | None = None):
         self.schema, self.prompt, self.model, self.mock = schema, prompt, model, mock
+        self.transcribe_model = "mock" if mock else (transcribe_model or TRANSCRIBE_MODEL or model)
         self.instructions = _with_schema(prompt, schema)
         self.client = None
         if not mock:
@@ -176,15 +191,17 @@ class Extractor:
             self.client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
             self._retryable = (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError)
 
-    def _call(self, messages, max_tokens=MAX_TOKENS, system=None):
+    def _call(self, messages, max_tokens=MAX_TOKENS, system=None, model=None, output_config=None):
         """One API call, streamed so long replies don't time out. Returns (text, usage, stop_reason).
         The instructions go in a cached system prompt: they are the same for every document, so after the
         first document of a run they are billed at the cache-read rate."""
         last_error = None
         extra = {"system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]} if system else {}
+        if output_config:
+            extra["output_config"] = output_config
         for attempt in range(3):
             try:
-                with self.client.messages.stream(model=self.model, max_tokens=max_tokens, messages=messages,
+                with self.client.messages.stream(model=model or self.model, max_tokens=max_tokens, messages=messages,
                                                  **extra) as stream:
                     resp = stream.get_final_message()
             except self._retryable as e:
@@ -241,6 +258,20 @@ class Extractor:
         if self.mock:
             return _mock(doc_path)
         return self._ask(_image_blocks(page_paths), self.schema, self.instructions)
+
+    def transcribe_page(self, page_png, model=None) -> str:
+        """Full text of one page image. Low effort: copying text out needs little reasoning.
+        The API usage of the call is left in self.last_usage."""
+        self.last_usage = {}
+        if self.mock:
+            return f"Mock transcription of {Path(page_png).name}"
+        messages = [{"role": "user", "content": _image_blocks([page_png]) + [
+            {"type": "text", "text": "Transcribe this page as instructed."}]}]
+        text, self.last_usage, stop = self._call(messages, TRANSCRIBE_MAX_TOKENS, system=TRANSCRIBE_PROMPT,
+                                                 model=model or self.transcribe_model,
+                                                 output_config={"effort": "low"})
+        text = text.strip()
+        return text + "\n[transcription cut off]" if stop == "max_tokens" else text
 
     def read_runsheet(self, path, pages_dir) -> dict:
         """The agent's runsheet -> {runsheet_kind, owners_searched, subject_*, entries: [...]}.

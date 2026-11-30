@@ -71,6 +71,9 @@ class Supabase:
         self._send("POST", f"/storage/v1/object/{quote(self.bucket)}/{quote(key)}", data=data,
                    headers={"Content-Type": content_type, "x-upsert": "true"})
 
+    def download(self, key: str) -> bytes:
+        return self._send("GET", f"/storage/v1/object/{quote(self.bucket)}/{quote(key)}").content
+
     def signed_url(self, key: str, seconds=3600) -> str:
         r = self._send("POST", f"/storage/v1/object/sign/{quote(self.bucket)}/{quote(key)}",
                        json={"expiresIn": seconds})
@@ -82,6 +85,11 @@ class Supabase:
         params = {"select": filters.pop("select", "*")}
         params.update({k: f"eq.{v}" for k, v in filters.items()})
         return self._send("GET", f"/rest/v1/{table}", params=params).json()
+
+    def update(self, table, match: dict, values: dict):
+        """Change the rows whose columns equal match."""
+        params = {k: f"eq.{v}" for k, v in match.items()}
+        self._send("PATCH", f"/rest/v1/{table}", params=params, json=values, headers={"Prefer": "return=minimal"})
 
     def upsert(self, table, rows, on_conflict):
         if not rows:
