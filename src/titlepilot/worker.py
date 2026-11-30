@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .extract import DEFAULT_MODEL
-from .index import _parties, document_row, index_tract, run_uuid, sha256
+from .index import _parties, document_row, index_tract, page_row, run_uuid, sha256
 from .pipeline import run_tract
 from .supa import object_key
 
@@ -101,14 +101,20 @@ def live_indexer(sb, db, job, folder, tract):
             if event == "document":
                 path = folder / info["file_name"]
                 key = object_key("tracts", tract, "originals", info["file_name"])
-                row = document_row(tract, key, path, info["file_name"], sha256(path), info["reading"],
+                digest = sha256(path)
+                row = document_row(tract, key, path, info["file_name"], digest, info["reading"],
                                    info["record"], state["rid"], None)
+                if info.get("page_text") is not None:
+                    row["text_indexed_sha"] = f"{digest}:run"
                 saved = sb.upsert("documents", [row], "storage_path")
                 if saved:
                     doc_id = saved[0]["id"]
                     sb.delete("parties", "document_id", [doc_id])
                     sb.insert("parties", [dict(p, document_id=doc_id, tract_id=tract) for p in
                                           _parties(info["record"], "grantor") + _parties(info["record"], "grantee")])
+                    if info.get("page_text") is not None:     # this document's full page text, right away
+                        sb.delete("pages", "document_id", [doc_id])
+                        sb.insert("pages", [page_row(doc_id, tract, p) for p in info["page_text"]])
             job.update(force=True, progress_done=info["n"], progress_total=info["total"], progress_note=note)
         elif event == "rules":
             job.update(force=True, progress_note="Building the chain, checking the rules and writing the report")
@@ -117,7 +123,7 @@ def live_indexer(sb, db, job, folder, tract):
 
 
 def process(sb, pkg, cfg, db, root="work/packages", out_dir="output", mock=False, model=DEFAULT_MODEL,
-            force=False, notify_team=True, log=print) -> str:
+            force=False, notify_team=True, log=print, transcribe=True, transcribe_model=None) -> str:
     """Run one claimed package. Returns its final status: done, returned or failed."""
     job = Job(sb, pkg, log)
     tract = pkg["tract_id"]
@@ -133,7 +139,8 @@ def process(sb, pkg, cfg, db, root="work/packages", out_dir="output", mock=False
         job.log(f"  Indexed {r['files']} files ({r['text_pages']} pages with text)")
 
         res = run_tract(folder, cfg, db, out_dir, mock=mock, model=model, force=force, log=job.log,
-                        notify_team=notify_team, progress=live_indexer(sb, db, job, folder, tract))
+                        notify_team=notify_team, progress=live_indexer(sb, db, job, folder, tract),
+                        transcribe=transcribe, transcribe_model=transcribe_model)
         if res is None:
             job.update(force=True, status="returned", problems=job.problems or ["The package could not be run"],
                        progress_note="Sent back: fix the problems listed and submit again", finished_at=_now())

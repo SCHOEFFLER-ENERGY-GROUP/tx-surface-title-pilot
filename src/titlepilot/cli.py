@@ -46,6 +46,10 @@ def main(argv=None):
         s.add_argument("--model", default=DEFAULT_MODEL)
         s.add_argument("--force", action="store_true", help="process even if the package check finds problems")
         s.add_argument("--no-notify", action="store_true", help="don't send the mapping email or Teams/Slack message")
+        s.add_argument("--transcribe", action="store_true", help="also keep the full text of every page (text layer, "
+                                                                 "else the model transcribes the page), for indexing")
+        s.add_argument("--transcribe-model", help="model for page transcription (default: TITLEPILOT_TRANSCRIBE_MODEL, "
+                                                  "else --model)")
 
     s = sub.add_parser("test-email", help="send a sample mapping email to check the .env email settings")
     s.add_argument("to", nargs="?", help="address to send to (default: TITLEPILOT_MAPPING_EMAIL)")
@@ -88,6 +92,9 @@ def main(argv=None):
     s.add_argument("--model", default=DEFAULT_MODEL)
     s.add_argument("--force", action="store_true", help="run packages even if the package check finds problems")
     s.add_argument("--no-notify", action="store_true", help="don't send the mapping email or Teams/Slack message")
+    s.add_argument("--no-transcribe", action="store_true", help="don't transcribe pages that have no text layer")
+    s.add_argument("--transcribe-model", help="model for page transcription (default: TITLEPILOT_TRANSCRIBE_MODEL, "
+                                              "else --model)")
 
     a = p.parse_args(argv)
 
@@ -99,7 +106,8 @@ def main(argv=None):
             sb.check_bucket()
             n = run_worker(sb, load_config(a.config), DB(a.db), once=a.once, poll=a.poll, name=a.name,
                            root=a.work, out_dir=a.out, mock=a.mock, model=a.model, force=a.force,
-                           notify_team=not a.no_notify)
+                           notify_team=not a.no_notify, transcribe=not a.no_transcribe,
+                           transcribe_model=a.transcribe_model)
             print(f"{n} package(s) run")
         except SupabaseError as e:
             print(f"Supabase: {e}")
@@ -167,7 +175,8 @@ def main(argv=None):
         for folder in folders:
             print(f"{folder.name}:")
             res = run_tract(folder, cfg, db, a.out, mock=a.mock, model=a.model, force=a.force,
-                            notify_team=not a.no_notify)
+                            notify_team=not a.no_notify, transcribe=a.transcribe,
+                            transcribe_model=a.transcribe_model)
             if res:
                 owner = ", ".join(res["chain"]["current_owner"]) or "NOT FOUND"
                 print(f"  run {res['run_id']}: {res['instruments']} instruments, current owner {owner}, "

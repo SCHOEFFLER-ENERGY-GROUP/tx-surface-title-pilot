@@ -9,7 +9,8 @@
 --   profiles       one row per signed-in user: name and role (agent, landman, admin)
 --   packages       one upload of a tract's files, and the queue the worker takes jobs from
 --   package_files  every file in a package: path in the folder, Storage path, size, fingerprint
---   pages          the text of every page of every document, for word search
+--   pages          the full text of every page of every document (PDF text layer, else the model's
+--                  transcription), for word search and for any other tool: see the page_text view below
 --
 -- Roles: agents see their own packages; landmen and admins see all of them and can review flags. Everyone
 -- signed in can search the indexed tracts (as schema.sql already allows). Set roles in the Table Editor
@@ -108,13 +109,31 @@ create table if not exists public.pages (
   tract_id    text not null,
   page_no     integer not null,
   text        text not null,
-  source      text not null default 'text layer',   -- 'text layer' (in the PDF) or later 'ocr' / 'model'
+  -- 'text layer': the PDF's own text (born-digital, or OCR'd by the county);
+  -- 'model:<model id>': transcribed from the page image by that model while the program read the document
+  source      text not null default 'text layer',
+  created_at  timestamptz not null default now(),
   search      tsvector generated always as (to_tsvector('english', text)) stored,
   unique (document_id, page_no)
 );
+alter table public.pages add column if not exists created_at timestamptz not null default now();
 
--- Which version of each file its page text came from (so unchanged files aren't read again).
+-- Which version of each file its page text came from, '<sha256>:run' (every page, transcribed where needed)
+-- or '<sha256>:layer' (text layer only), so unchanged files aren't sent again.
 alter table public.documents add column if not exists text_indexed_sha text;
+
+-- page_text: the one place other tools read page text from, so nothing is OCR'd twice. One row per page:
+--   tract_id, file_name, storage_path (in the title-packages bucket), sha256 (fingerprint of the file: the
+--   same scan on another tract has the same value), instrument_id, instrument_type, page_no (from 1),
+--   text, source, complete (true when every page of the file has text: the run transcribed what the PDF
+--   lacked), created_at.
+-- Look up a file you are about to OCR by its sha256 first:
+--   select page_no, text from page_text where sha256 = '<sha256 of the file>' and complete order by page_no;
+create or replace view public.page_text with (security_invoker = true) as
+  select p.tract_id, d.file_name, d.storage_path, d.sha256, d.instrument_id, d.instrument_type, p.page_no,
+         p.text, p.source, coalesce(d.text_indexed_sha like '%:run', false) as complete, p.created_at,
+         p.document_id
+  from public.pages p join public.documents d on d.id = p.document_id;
 
 create index if not exists pages_search on public.pages using gin (search);
 create index if not exists pages_tract  on public.pages (tract_id);
@@ -270,7 +289,8 @@ grant insert (tract_id, project, county, acreage, legal_description, notes) on p
 grant update (project, county, acreage, legal_description, notes) on public.packages to authenticated;
 grant insert (package_id, rel_path, storage_path, bytes, content_type, sha256) on public.package_files to authenticated;
 grant update (storage_path, bytes, content_type, sha256, uploaded_at) on public.package_files to authenticated;
-grant select on public.pages to authenticated;
+grant select on public.pages, public.page_text to authenticated;
+grant select on public.page_text to service_role;
 grant all on public.profiles, public.packages, public.package_files, public.pages to service_role;
 grant usage, select on all sequences in schema public to service_role, authenticated;
 

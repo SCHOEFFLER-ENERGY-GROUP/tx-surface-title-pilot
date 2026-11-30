@@ -146,3 +146,18 @@ def test_client_requests(monkeypatch):
     with pytest.raises(SupabaseError, match="SUPABASE_URL"):
         monkeypatch.delenv("SUPABASE_URL", raising=False)
         Supabase(key="k")
+
+
+def test_run_with_transcription_indexes_full_page_text(tmp_path):
+    data = make_sample_tract(tmp_path / "data")
+    db, cfg = DB(tmp_path / "runs.sqlite"), load_config(CONFIG)
+    run_tract(data / TRACT, cfg, db, tmp_path / "out", mock=True, log=lambda *_: None, transcribe=True)
+    sb = FakeSupabase()
+    sb.tables["pages"] = []
+    r = index_tract(data / TRACT, sb, db, out_dir=tmp_path / "out", rules=cfg.rules, log=lambda *_: None,
+                    page_text=True)
+    assert r["text_pages"] > 0 and {p["source"] for p in sb.tables["pages"]} >= {"model:mock"}
+    # indexing again sends nothing new
+    again = index_tract(data / TRACT, sb, db, out_dir=tmp_path / "out", rules=cfg.rules, log=lambda *_: None,
+                        page_text=True)
+    assert again["text_pages"] == 0

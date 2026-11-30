@@ -40,7 +40,7 @@ noisy). Check the counts on the next API run of 0180 and tune thresholds or seve
 
 ## Web app for title agents (idea, not started)
 
-**Status:** discussed 2026-11-05. Supabase indexing test built 2026-11-12 (0.12.0, docs/SUPABASE_SETUP.md). Website, upload queue and PC worker built 2026-11-30 (0.14.0, docs/WEB_APP.md); not yet on a live Supabase project. Decided 11/30: worker on the PC with the API key; SEG staff sign in with email links. Still to decide: when to move the worker to AWS, when to switch to company Microsoft sign-in, Supabase plan (50 MB per-file limit on free), page text for scans (OCR on the PC or the model transcribing while it reads), meaning-based search (pgvector embeddings need an embeddings provider), sorting step, SFTP bridge.
+**Status:** discussed 2026-11-05. Supabase indexing test built 2026-11-12 (0.12.0, docs/SUPABASE_SETUP.md). Website, upload queue and PC worker built 2026-11-30 (0.14.0, docs/WEB_APP.md); not yet on a live Supabase project. Decided 11/30: worker on the PC with the API key; SEG staff sign in with email links. Still to decide: when to move the worker to AWS, when to switch to company Microsoft sign-in, Supabase plan (50 MB per-file limit on free), which model transcribes page text (Sonnet 5.5 default vs Haiku 5.5), meaning-based search (pgvector embeddings need an embeddings provider), sorting step, SFTP bridge.
 
 Outline: website on Vercel (upload, run status, review, approval, admin); Supabase for login (company Microsoft
 accounts, roles agent / landman / admin), Postgres (tracts, runs, flags, approvals, costs) and file storage; the

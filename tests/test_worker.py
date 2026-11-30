@@ -127,3 +127,44 @@ def test_page_text_from_pdf(tmp_path):
     pdf.save(str(tmp_path / "blank.pdf"))
     assert page_texts(tmp_path / "blank.pdf") == [""]
     assert page_texts(tmp_path / "x.png") == []
+
+
+def test_worker_saves_full_page_text(setup):
+    folder, db, cfg, tmp = setup
+    sb = FakePortal()
+    pid = sb.submit(folder)
+    run_worker(sb, cfg, db, once=True, log=lambda *_: None, root=tmp / "work", out_dir=tmp / "out",
+               mock=True, notify_team=False)
+    assert sb.tables["packages"][pid]["status"] == "done"
+    pages = sb.tables["pages"]
+    assert pages and all(p["text"] and p["page_no"] >= 1 and p["source"] for p in pages)
+    # scans without a text layer were transcribed (mock model) while being read
+    assert any(p["source"] == "model:mock" for p in pages)
+    docs = {d["id"]: d for d in sb.tables["documents"].values()}
+    texted = [d for d in docs.values() if (d.get("text_indexed_sha") or "").endswith(":run")]
+    assert texted and all(d["id"] in {p["document_id"] for p in pages} for d in texted)
+    # one row per page: nothing sent twice by the live indexer and the final index
+    keys = [(p["document_id"], p["page_no"]) for p in pages]
+    assert len(keys) == len(set(keys))
+
+
+def test_transcriptions_are_cached(setup):
+    from titlepilot.pagetext import document_page_text
+    from titlepilot.pages import to_pages
+
+    folder, db, cfg, tmp = setup
+
+    class Counting:
+        transcribe_model = "m"
+        calls = 0
+
+        def transcribe_page(self, png):
+            Counting.calls += 1
+            return "WARRANTY DEED"
+
+    pdf = next(p for p in sorted(folder.rglob("*")) if p.suffix.lower() in (".pdf", ".png", ".tif", ".tiff"))
+    pngs = to_pages(pdf, tmp / "pg")
+    first = document_page_text(pdf, pngs, Counting(), db, "abc")
+    again = document_page_text(pdf, pngs, Counting(), db, "abc")
+    assert first == again and Counting.calls == len(pngs)
+    assert all(p["source"] == "model:m" for p in first)

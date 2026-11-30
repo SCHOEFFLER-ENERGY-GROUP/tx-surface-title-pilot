@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS flag_actions(
   id INTEGER PRIMARY KEY, flag_id INTEGER REFERENCES flags(id),
   action TEXT CHECK(action IN ('confirmed','dismissed')), reviewer_id INTEGER REFERENCES users(id),
   at TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS page_texts(
+  sha256 TEXT, page_no INTEGER, source TEXT, text TEXT, at TEXT, PRIMARY KEY(sha256, page_no, source));
 CREATE TABLE IF NOT EXISTS signoffs(
   id INTEGER PRIMARY KEY, run_id INTEGER REFERENCES runs(id), approver_id INTEGER REFERENCES users(id),
   at TEXT, outputs_json TEXT);
@@ -83,6 +85,17 @@ class DB:
             " raw_json, schema_errors) VALUES (?,?,?,?,?,?,?)",
             (run_id, norm["instrument_id"], norm["file_name"], norm["type"], norm["filing_date"],
              json.dumps(record), json.dumps(errors)))
+
+    # Page text cache: a page transcribed once (by fingerprint of the file) is never paid for again.
+    def page_text(self, sha256, page_no, source):
+        row = self.conn.execute("SELECT text FROM page_texts WHERE sha256 = ? AND page_no = ? AND source = ?",
+                                (sha256, page_no, source)).fetchone()
+        return row[0] if row else None
+
+    def save_page_text(self, sha256, page_no, source, text):
+        self.conn.execute("INSERT OR REPLACE INTO page_texts(sha256, page_no, source, text, at) VALUES (?,?,?,?,?)",
+                          (sha256, page_no, source, text, _now()))
+        self.conn.commit()
 
     def add_output(self, run_id, kind, data):
         self._insert("INSERT INTO run_outputs(run_id, kind, json) VALUES (?,?,?)",

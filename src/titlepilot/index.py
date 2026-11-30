@@ -68,8 +68,11 @@ def load_run(db, tract_id, run_id=None):
                             (run_id,)).fetchall()
     runsheets = [k.split(":", 1)[1] for (k,) in db.conn.execute(
         "SELECT kind FROM run_outputs WHERE run_id = ? AND kind LIKE 'runsheet:%'", (run_id,))]
+    page_text = {k.split(":", 1)[1]: json.loads(raw) for k, raw in db.conn.execute(
+        "SELECT kind, json FROM run_outputs WHERE run_id = ? AND kind LIKE 'page_text:%' ORDER BY id", (run_id,))}
     return {"id": run_id, "row": row, "chain": db.output(run_id, "chain") or {}, "records": records,
-            "flags": flags, "runsheets": set(runsheets)}
+            "flags": flags, "runsheets": set(runsheets),
+            "page_text": page_text}
 
 
 def _parties(record, role):
@@ -79,6 +82,12 @@ def _parties(record, role):
             out.append({"role": role, "name": p["name"].strip(), "capacity": p.get("capacity") or None,
                         "marital_status": p.get("marital_status") or None, "share": p.get("share") or None})
     return out
+
+
+def page_row(document_id, tract_id, p) -> dict:
+    """One row of the pages table (see supabase/portal.sql)."""
+    return {"document_id": document_id, "tract_id": tract_id, "page_no": p["page"], "text": p["text"],
+            "source": p["source"]}
 
 
 def document_row(tract_id, key, path, rel, digest, reading, record, run_uuid_, kind_default):
@@ -150,9 +159,16 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
         else:
             sb.upload(key, path.read_bytes(), CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"))
             uploaded += 1
-        if page_text and texted.get(key) != digest and path.suffix.lower() == ".pdf":
+        # Page text: the run's full text (text layer + transcriptions) wins over the bare text layer.
+        # text_indexed_sha records which: '<sha>:run' or '<sha>:layer', so nothing is sent twice.
+        run_text = (run or {}).get("page_text", {}).get(rel)
+        if page_text and run_text is not None:
+            if texted.get(key) != f"{digest}:run":
+                texts[key] = (run_text, f"{digest}:run")
+        elif page_text and path.suffix.lower() == ".pdf" and texted.get(key) not in (f"{digest}:run", f"{digest}:layer"):
             try:
-                texts[key] = page_texts(path)
+                texts[key] = ([{"page": n, "text": t, "source": "text layer"}
+                               for n, t in enumerate(page_texts(path), 1) if t.strip()], f"{digest}:layer")
             except Exception as e:       # a damaged PDF shouldn't stop the indexing
                 log(f"  {rel}: page text could not be read: {e}")
         reading = readings.get(rel) or readings.get(path.name)
@@ -167,7 +183,7 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
             default = "not read yet" if not run else "not read (not a document the run used)"
         rows.append(document_row(tract, key, path, rel, digest, reading, record, rid, default))
         if key in texts:
-            rows[-1]["text_indexed_sha"] = digest
+            rows[-1]["text_indexed_sha"] = texts[key][1]
         elif page_text:
             rows[-1]["text_indexed_sha"] = texted.get(key)
         parties_for[key] = _parties(record, "grantor") + _parties(record, "grantee")
@@ -200,8 +216,7 @@ def index_tract(folder, sb, db=None, run_id=None, out_dir="output", rules=None, 
     text_pages = 0
     if texts:
         sb.delete("pages", "document_id", [ids[k] for k in texts if k in ids])
-        page_rows = [{"document_id": ids[k], "tract_id": tract, "page_no": n, "text": t}
-                     for k, ts in texts.items() if k in ids for n, t in enumerate(ts, 1) if t.strip()]
+        page_rows = [page_row(ids[k], tract, p) for k, (ps, _) in texts.items() if k in ids for p in ps]
         for start in range(0, len(page_rows), 200):
             sb.insert("pages", page_rows[start:start + 200])
         text_pages = len(page_rows)
