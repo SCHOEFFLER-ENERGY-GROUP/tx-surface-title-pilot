@@ -16,7 +16,7 @@ export async function proxy(request: NextRequest) {
   const missing = missingSettings();
   if (missing) {
     return problem(
-      `Missing in Vercel > Project > Settings > Environment Variables (Production): ${missing}.\n` +
+      `Missing or wrong in Vercel > Project > Settings > Environment Variables (Production): ${missing}.\n` +
         "Add them from Supabase > Project Settings > API Keys, then Deployments > Redeploy.",
     );
   }
