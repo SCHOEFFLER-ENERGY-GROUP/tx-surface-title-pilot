@@ -1,11 +1,34 @@
 // Every page needs a signed-in user, except the sign-in page and the link it emails.
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { SUPABASE_KEY, SUPABASE_URL } from "./lib/env";
+import { SUPABASE_KEY, SUPABASE_URL, missingSettings } from "./lib/env";
 
 const OPEN = ["/login", "/auth/callback"];
 
+function problem(text: string) {
+  return new NextResponse(`The website is not set up yet.\n\n${text}\n`, {
+    status: 500,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
 export async function proxy(request: NextRequest) {
+  const missing = missingSettings();
+  if (missing) {
+    return problem(
+      `Missing in Vercel > Project > Settings > Environment Variables (Production): ${missing}.\n` +
+        "Add them from Supabase > Project Settings > API Keys, then Deployments > Redeploy.",
+    );
+  }
+  try {
+    return await guard(request);
+  } catch (err) {
+    console.error("proxy failed", err);
+    return problem(`Signing in failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function guard(request: NextRequest) {
   let response = NextResponse.next({ request });
   const sb = createServerClient(SUPABASE_URL, SUPABASE_KEY, {
     cookies: {
